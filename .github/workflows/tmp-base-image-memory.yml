@@ -1,0 +1,982 @@
+# Temporary memory comparison for the @napi-rs/canvas update in PR #415.
+# This draft PR is never merged: close it and delete its branch after the
+# measurement. PR #415 itself does not include this harness.
+# No production deployment, and no image is pushed.
+name: 'Temporary PR #415 canvas memory comparison'
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions: {}
+
+env:
+  OLD_IMAGE: ghcr.io/fumiakic/chumon-hub@sha256:6d6a80759329eec0715aca7257849492e72acffee31e259218e232df7a226824
+  OLD_SOURCE_SHA: b1643846c920ab37b1debbd3c8110651cd5714e6
+  PR415_HEAD_SHA: 2a2bf581ccb0c6118cd8392c0b07341d97485db4
+  # Version gate expectations; summarize.mjs holds the same values.
+  EXPECTED_GLIBC_TUNABLES: 'glibc.malloc.arena_max=2:glibc.malloc.mmap_threshold=131072'
+  EXPECTED_ARENA_MAX: '0x2'
+  EXPECTED_MMAP_THRESHOLD: '0x20000'
+  OLD_CANVAS_VERSION: '1.0.9'
+  NEW_CANVAS_VERSION: '1.2.1'
+  CANVAS_NATIVE_PACKAGE: '@napi-rs/canvas-linux-x64-gnu'
+  OLD_CANVAS_NATIVE_SHA256: '732016755bc6bcb40553bb19e401d95985469c4eff61c0e4f934177599e88111'
+  OLD_CANVAS_NATIVE_BYTES: '34761216'
+  NEW_CANVAS_NATIVE_SHA256: '65caadd0e26522d3672ad3c1d8fbdc1f30bd117f1ac97086740b01f6bc695188'
+  NEW_CANVAS_NATIVE_BYTES: '35780512'
+  PEAK_LIMIT_MIB: 435
+  RELATIVE_LIMIT: 1.15
+  RUNS: 3
+  ROUNDS: 10
+  CONCURRENCY: 2
+
+jobs:
+  compare:
+    if: >-
+      github.head_ref == 'review/pr415-memory' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    # packages: read only pulls the old image; nothing is pushed.
+    permissions:
+      contents: read
+      packages: read
+    env:
+      EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      NEW_IMAGE: chumon-hub:tmp-memory
+      CLOUDFLARE_TEAM_DOMAIN: chumon-ci
+      CLOUDFLARE_AUDIENCE: chumon-ci-smoke
+      DOCKER_BUILD_SUMMARY: 'false'
+      DOCKER_BUILD_RECORD_UPLOAD: 'false'
+    steps:
+      - name: Initialize evidence outside the worktree
+        run: |
+          base="$RUNNER_TEMP/chumon-tmp-memory-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          export MEMORY_ROOT="$base/results"
+          mkdir -p "$MEMORY_ROOT"
+          {
+            echo "MEMORY_ROOT=$MEMORY_ROOT"
+            echo "MEMORY_MATERIALS=$base/materials"
+            echo "MEMORY_PREFIX=tmp-memory-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            echo "MEMORY_NETWORK=tmp-memory-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          } >> "$GITHUB_ENV"
+          node --input-type=module <<'NODE'
+          import { writeFileSync } from 'node:fs'
+          const env = process.env
+          writeFileSync(`${env.MEMORY_ROOT}/metadata.json`, JSON.stringify({
+            startedAtMs: Date.now(),
+            expectedHeadSha: env.EXPECTED_HEAD_SHA,
+            headSha: null,
+            oldSourceSha: env.OLD_SOURCE_SHA,
+            oldImage: env.OLD_IMAGE,
+            pr415HeadSha: env.PR415_HEAD_SHA,
+            newImage: env.NEW_IMAGE,
+            constants: {
+              peakLimitMiB: Number(env.PEAK_LIMIT_MIB),
+              relativeLimit: Number(env.RELATIVE_LIMIT),
+              runs: Number(env.RUNS),
+              rounds: Number(env.ROUNDS),
+              concurrency: Number(env.CONCURRENCY),
+            },
+            gates: { sha: false, diff: false, digest: false, versions: false },
+            versionGate: null,
+            smallMemoryStartup: null,
+            difference: null,
+            pr415HeadIsAncestor: null,
+            harnessDifference: null,
+            environment: {},
+            infrastructure: [],
+            preparationComplete: false,
+            measurementsComplete: false,
+          }, null, 2) + '\n')
+          NODE
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify checked out SHA and the changed-file gates
+        run: |
+          node --input-type=module <<'NODE'
+          import { execFileSync, spawnSync } from 'node:child_process'
+          import { readFileSync, writeFileSync } from 'node:fs'
+          const path = `${process.env.MEMORY_ROOT}/metadata.json`
+          const metadata = JSON.parse(readFileSync(path, 'utf8'))
+          const harnessPath = file => file === '.github/workflows/tmp-base-image-memory.yml' ||
+            file.startsWith('scripts/ci/tmp-memory/')
+          const changedFiles = from => execFileSync('git', [
+            'diff', '--name-only', '-z', from, metadata.headSha,
+          ], { encoding: 'utf8' }).split('\0').filter(Boolean)
+          metadata.headSha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+          metadata.gates.sha = metadata.headSha === process.env.EXPECTED_HEAD_SHA
+          // From the production source: only the dependency update, docs, and this harness.
+          metadata.difference = changedFiles(process.env.OLD_SOURCE_SHA)
+          const allowlisted = metadata.difference.every(file =>
+            file === 'package.json' || file === 'pnpm-lock.yaml' || file.startsWith('docs/') ||
+            harnessPath(file))
+          const dependencies = ['package.json', 'pnpm-lock.yaml']
+            .every(file => metadata.difference.includes(file))
+          // From the PR #415 head: only this harness. Exit 1 is "not an ancestor"; others are errors.
+          const ancestor = spawnSync('git', [
+            'merge-base', '--is-ancestor', process.env.PR415_HEAD_SHA, metadata.headSha,
+          ], { encoding: 'utf8', timeout: 30000 })
+          metadata.pr415HeadIsAncestor = ancestor.status === 0
+          metadata.harnessDifference = metadata.pr415HeadIsAncestor
+            ? changedFiles(process.env.PR415_HEAD_SHA) : null
+          const harnessOnly = Array.isArray(metadata.harnessDifference) &&
+            metadata.harnessDifference.every(harnessPath)
+          metadata.gates.diff = allowlisted && dependencies && metadata.pr415HeadIsAncestor &&
+            harnessOnly
+          const clean = execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], {
+            encoding: 'utf8',
+          }) === ''
+          if (!metadata.gates.sha) metadata.infrastructure.push('CHECKOUT_SHA_MISMATCH')
+          if (!allowlisted) metadata.infrastructure.push('DIFF_ALLOWLIST_VIOLATION')
+          if (!dependencies) metadata.infrastructure.push('DEPENDENCY_FILES_NOT_CHANGED')
+          if (!metadata.pr415HeadIsAncestor) metadata.infrastructure.push('PR415_HEAD_NOT_ANCESTOR')
+          else if (!harnessOnly) metadata.infrastructure.push('HARNESS_DIFF_VIOLATION')
+          if (!clean) metadata.infrastructure.push('BUILD_WORKTREE_NOT_CLEAN')
+          writeFileSync(path, JSON.stringify(metadata, null, 2) + '\n')
+          if (!metadata.gates.sha || !metadata.gates.diff || !clean) process.exitCode = 1
+          NODE
+
+      # The job token has packages: read only; it is used here only to pull the old image.
+      - name: Log in to GHCR (pull of the old image)
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Pull and verify the old image digest
+        run: |
+          docker pull --platform linux/amd64 "$OLD_IMAGE"
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process'
+          import { readFileSync, writeFileSync } from 'node:fs'
+          const path = `${process.env.MEMORY_ROOT}/metadata.json`
+          const metadata = JSON.parse(readFileSync(path, 'utf8'))
+          const digests = JSON.parse(execFileSync('docker', [
+            'image', 'inspect', '--format', '{{json .RepoDigests}}', process.env.OLD_IMAGE,
+          ], { encoding: 'utf8' }))
+          metadata.oldRepoDigests = digests
+          metadata.gates.digest = Array.isArray(digests) && digests.includes(process.env.OLD_IMAGE)
+          if (!metadata.gates.digest) metadata.infrastructure.push('OLD_DIGEST_MISMATCH')
+          writeFileSync(path, JSON.stringify(metadata, null, 2) + '\n')
+          if (!metadata.gates.digest) process.exitCode = 1
+          NODE
+
+      # Removes only the credentials stored on the runner. The job token and its
+      # packages: read permission stay valid until the job ends; the build,
+      # measurement, and aggregation steps never receive the token.
+      - name: Log out of GHCR before building and measuring
+        if: always()
+        run: docker logout ghcr.io
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build exactly the checked worktree
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: ${{ env.NEW_IMAGE }}
+
+      - name: Verify the build did not change its inputs
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+
+      - name: Record host and image environments
+        run: |
+          node --input-type=module <<'NODE'
+          import { spawnSync } from 'node:child_process'
+          import { readFileSync, writeFileSync } from 'node:fs'
+          const path = `${process.env.MEMORY_ROOT}/metadata.json`
+          const metadata = JSON.parse(readFileSync(path, 'utf8'))
+          metadata.diagnostics ??= []
+          function capture(command, args) {
+            const result = spawnSync(command, args, { encoding: 'utf8', timeout: 30000 })
+            if (result.status !== 0) metadata.infrastructure.push('ENVIRONMENT_COMMAND_FAILED')
+            return (result.stdout || '') + (result.stderr || '')
+          }
+          // Probe that requires only @napi-rs/canvas (besides built-in modules) and reports
+          // which .node file it loaded. The probe never throws; a failed identification
+          // leaves nulls plus canvasNativeError, and the version gate decides to abort.
+          const nativeErrors = [
+            'CANVAS_REQUIRE_FAILED', 'NATIVE_LIST_UNAVAILABLE', 'NATIVE_NOT_UNIQUE',
+            'NATIVE_PATH_MISMATCH', 'NATIVE_PACKAGE_UNKNOWN', 'NATIVE_READ_FAILED',
+          ]
+          function runtime(name, image) {
+            // canvas: version from its own package.json; platform packages, next, and
+            // pdfjs-dist are recorded only.
+            const script = `
+              const fs = require('fs')
+              const path = require('path')
+              const crypto = require('crypto')
+              let canvasVersion = null
+              let canvasPlatformPackages = null
+              try {
+                const dir = fs.realpathSync('/app/node_modules/@napi-rs/canvas')
+                const value = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version
+                if (typeof value === 'string' && value) canvasVersion = value
+                canvasPlatformPackages = fs.readdirSync(path.dirname(dir))
+                  .filter(entry => entry.startsWith('canvas-')).sort()
+                  .map(entry => '@napi-rs/' + entry)
+              } catch {}
+              const packageVersion = name => {
+                try {
+                  const dir = fs.realpathSync('/app/node_modules/' + name)
+                  const value = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version
+                  return typeof value === 'string' && value ? value : null
+                } catch {
+                  return null
+                }
+              }
+              const canvasNative = {
+                requireCache: null, procMaps: null, path: null, packageDirectory: null,
+                packageName: null, packageVersion: null, sha256: null, bytes: null,
+              }
+              let canvasNativeError = null
+              const fail = code => {
+                if (canvasNativeError === null) canvasNativeError = code
+              }
+              const unique = files => [...new Set(files.map(file => fs.realpathSync(file)))].sort()
+              let loaded = false
+              try {
+                require('/app/node_modules/@napi-rs/canvas')
+                loaded = true
+              } catch {
+                fail('CANVAS_REQUIRE_FAILED')
+              }
+              try {
+                canvasNative.requireCache = unique(Object.keys(require.cache)
+                  .filter(file => file.endsWith('.node')))
+              } catch {
+                fail('NATIVE_LIST_UNAVAILABLE')
+              }
+              try {
+                // Several mapped regions of one file collapse into one realpath.
+                canvasNative.procMaps = unique(fs.readFileSync('/proc/self/maps', 'utf8').split('\\n')
+                  .map(line => line.split(' ').filter(Boolean).slice(5).join(' '))
+                  .filter(file => file.endsWith('.node')))
+              } catch {
+                fail('NATIVE_LIST_UNAVAILABLE')
+              }
+              if (loaded && canvasNative.requireCache && canvasNative.procMaps) {
+                if (canvasNative.requireCache.length !== 1 || canvasNative.procMaps.length !== 1) {
+                  fail('NATIVE_NOT_UNIQUE')
+                } else if (canvasNative.requireCache[0] !== canvasNative.procMaps[0]) {
+                  fail('NATIVE_PATH_MISMATCH')
+                } else {
+                  canvasNative.path = canvasNative.requireCache[0]
+                }
+              }
+              if (canvasNative.path) {
+                try {
+                  let dir = path.dirname(canvasNative.path)
+                  while (!fs.existsSync(path.join(dir, 'package.json'))) {
+                    if (path.dirname(dir) === dir) throw new Error('NATIVE_PACKAGE_UNKNOWN')
+                    dir = path.dirname(dir)
+                  }
+                  const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'))
+                  canvasNative.packageDirectory = dir
+                  if (typeof manifest.name === 'string' && manifest.name) {
+                    canvasNative.packageName = manifest.name
+                  }
+                  if (typeof manifest.version === 'string' && manifest.version) {
+                    canvasNative.packageVersion = manifest.version
+                  }
+                  if (!canvasNative.packageName || !canvasNative.packageVersion) {
+                    fail('NATIVE_PACKAGE_UNKNOWN')
+                  }
+                } catch {
+                  fail('NATIVE_PACKAGE_UNKNOWN')
+                }
+                try {
+                  const content = fs.readFileSync(canvasNative.path)
+                  canvasNative.sha256 = crypto.createHash('sha256').update(content).digest('hex')
+                  canvasNative.bytes = content.length
+                } catch {
+                  fail('NATIVE_READ_FAILED')
+                }
+              }
+              process.stdout.write(JSON.stringify({
+                versions: process.versions,
+                glibcVersionRuntime: process.report.getReport().header.glibcVersionRuntime ?? null,
+                canvasVersion,
+                canvasPlatformPackages,
+                nextVersion: packageVersion('next'),
+                pdfjsDistVersion: packageVersion('pdfjs-dist'),
+                canvasNative,
+                canvasNativeError,
+              }))
+            `
+            const stringOrNull = value => value === null || typeof value === 'string'
+            const stringsOrNull = value => value === null ||
+              (Array.isArray(value) && value.every(entry => typeof entry === 'string'))
+            try {
+              const result = spawnSync('docker', [
+                'run', '--rm', '--name', `${process.env.MEMORY_PREFIX}-runtime-${name}`,
+                '--entrypoint', 'node', image, '-e', script,
+              ], { encoding: 'utf8', timeout: 30000 })
+              if (result.status !== 0) throw new Error('RUNTIME_UNAVAILABLE')
+              const value = JSON.parse(result.stdout)
+              const native = value?.canvasNative
+              // Rejects type errors only: null values with a known canvasNativeError are valid.
+              if (!value || !value.versions || typeof value.versions !== 'object' ||
+                  Array.isArray(value.versions) ||
+                  Object.values(value.versions).some(version => typeof version !== 'string') ||
+                  ['node', 'v8', 'uv'].some(key => !value.versions[key]) ||
+                  !stringOrNull(value.glibcVersionRuntime) ||
+                  !stringOrNull(value.canvasVersion) ||
+                  !stringsOrNull(value.canvasPlatformPackages) ||
+                  !stringOrNull(value.nextVersion) ||
+                  !stringOrNull(value.pdfjsDistVersion) ||
+                  !native || typeof native !== 'object' || Array.isArray(native) ||
+                  ['path', 'packageDirectory', 'packageName', 'packageVersion', 'sha256']
+                    .some(key => !stringOrNull(native[key])) ||
+                  !(native.bytes === null || (Number.isSafeInteger(native.bytes) && native.bytes >= 0)) ||
+                  !stringsOrNull(native.requireCache) ||
+                  !stringsOrNull(native.procMaps) ||
+                  !(value.canvasNativeError === null || nativeErrors.includes(value.canvasNativeError))) {
+                throw new Error('RUNTIME_UNAVAILABLE')
+              }
+              if (value.canvasNativeError !== null) {
+                metadata.diagnostics.push(`CANVAS_NATIVE_UNAVAILABLE:${name}`)
+              }
+              return value
+            } catch {
+              metadata.diagnostics.push(`RUNTIME_VERSIONS_UNAVAILABLE:${name}`)
+              return null
+            }
+          }
+          function imageGlibcTunables(image) {
+            const result = spawnSync('docker', [
+              'image', 'inspect', '--format', '{{json .Config.Env}}', image,
+            ], { encoding: 'utf8', timeout: 30000 })
+            try {
+              if (result.status !== 0) throw new Error('IMAGE_ENV_UNAVAILABLE')
+              const environment = JSON.parse(result.stdout) ?? []
+              if (!Array.isArray(environment) ||
+                  environment.some(value => typeof value !== 'string')) {
+                throw new Error('IMAGE_ENV_UNAVAILABLE')
+              }
+              const values = environment.filter(value => value.startsWith('GLIBC_TUNABLES='))
+              if (values.length > 1) throw new Error('IMAGE_ENV_UNAVAILABLE')
+              return values[0]?.slice('GLIBC_TUNABLES='.length) ?? null
+            } catch {
+              metadata.infrastructure.push('IMAGE_ENV_UNAVAILABLE')
+              return null
+            }
+          }
+          // Reads the dynamic loader's view with the image's own settings (nothing injected).
+          function tunables(name, image) {
+            const values = { arenaMax: null, mmapThreshold: null }
+            try {
+              const result = spawnSync('docker', [
+                'run', '--rm', '--name', `${process.env.MEMORY_PREFIX}-tunables-${name}`,
+                '--entrypoint', '/lib64/ld-linux-x86-64.so.2',
+                image, '--list-tunables',
+              ], { encoding: 'utf8', timeout: 30000 })
+              if (result.status !== 0) throw new Error('TUNABLES_UNAVAILABLE')
+              for (const [key, tunable] of [
+                ['arenaMax', 'glibc.malloc.arena_max'],
+                ['mmapThreshold', 'glibc.malloc.mmap_threshold'],
+              ]) {
+                const lines = result.stdout.split('\n').filter(line => line.startsWith(`${tunable}:`))
+                const value = lines.length === 1 ? lines[0].split(/\s+/)[1] : null
+                if (typeof value === 'string' && /^0x[0-9a-f]+$/.test(value)) {
+                  values[key] = value
+                }
+              }
+            } catch {
+              // A failed command has no trustworthy values.
+            }
+            if (Object.values(values).some(value => value === null)) {
+              metadata.diagnostics.push(`TUNABLES_UNAVAILABLE:${name}`)
+            }
+            return values
+          }
+          function hostCpu() {
+            let cpuModel = null
+            let nproc = null
+            try {
+              const line = readFileSync('/proc/cpuinfo', 'utf8').split('\n')
+                .find(line => /^model name\s*:/.test(line))
+              const value = line?.slice(line.indexOf(':') + 1).trim()
+              if (value) cpuModel = value
+            } catch {
+              // Keep the independently collected processor count.
+            }
+            try {
+              const result = spawnSync('nproc', [], { encoding: 'utf8', timeout: 30000 })
+              const value = result.stdout?.trim()
+              const count = Number(value)
+              if (result.status === 0 && /^[0-9]+$/.test(value ?? '') &&
+                  Number.isSafeInteger(count) && count > 0) {
+                nproc = count
+              }
+            } catch {
+              // Keep the independently collected model name.
+            }
+            if (cpuModel === null || nproc === null) {
+              metadata.diagnostics.push('HOST_CPU_UNAVAILABLE')
+            }
+            return { cpuModel, nproc }
+          }
+          metadata.environment.kernel = capture('uname', ['-r']).trim()
+          metadata.environment.cgroupFilesystem = capture('stat', ['-fc', '%T', '/sys/fs/cgroup']).trim()
+          metadata.environment.dockerVersion = capture('docker', ['version'])
+          for (const [name, image] of [['old', process.env.OLD_IMAGE], ['new', process.env.NEW_IMAGE]]) {
+            metadata.environment[name] = {
+              id: capture('docker', ['image', 'inspect', '--format', '{{.Id}}', image]).trim(),
+              user: capture('docker', [
+                'run', '--rm', '--name', `${process.env.MEMORY_PREFIX}-user-${name}`,
+                '--entrypoint', 'sh', image,
+                '-c', 'id; echo "$HOME"; ls -ld "$HOME"',
+              ]),
+              runtime: runtime(name, image),
+              imageGlibcTunables: imageGlibcTunables(image),
+              ...tunables(name, image),
+            }
+          }
+          Object.assign(metadata.environment, hostCpu())
+          // Version gate: a mismatch or a missing value aborts before any measurement.
+          // The canvas platform package names, next, and pdfjs-dist are recorded only.
+          // summarize.mjs recomputes these fields with the same expectations and rules.
+          const env = process.env
+          const text = value => typeof value === 'string' && value ? value : null
+          const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null
+          // A path counts only when require.cache and /proc/self/maps each hold exactly
+          // one .node and both are the same realpath.
+          const identified = native => Array.isArray(native?.requireCache) &&
+            Array.isArray(native?.procMaps) && native.requireCache.length === 1 &&
+            native.procMaps.length === 1 && native.requireCache[0] === native.procMaps[0] &&
+            native.path === native.requireCache[0] ? text(native.path) : null
+          const rules = [
+            ['node', 'equal', null, image => text(image.runtime?.versions?.node)],
+            ['v8', 'equal', null, image => text(image.runtime?.versions?.v8)],
+            ['uv', 'equal', null, image => text(image.runtime?.versions?.uv)],
+            ['glibcVersionRuntime', 'equal', null,
+              image => text(image.runtime?.glibcVersionRuntime)],
+            ['imageGlibcTunables', 'exact',
+              [env.EXPECTED_GLIBC_TUNABLES, env.EXPECTED_GLIBC_TUNABLES],
+              image => text(image.imageGlibcTunables)],
+            ['arenaMax', 'exact', [env.EXPECTED_ARENA_MAX, env.EXPECTED_ARENA_MAX],
+              image => text(image.arenaMax)],
+            ['mmapThreshold', 'exact', [env.EXPECTED_MMAP_THRESHOLD, env.EXPECTED_MMAP_THRESHOLD],
+              image => text(image.mmapThreshold)],
+            ['canvas', 'exact', [env.OLD_CANVAS_VERSION, env.NEW_CANVAS_VERSION],
+              image => text(image.runtime?.canvasVersion)],
+            ['canvasNative.path', 'identified', null,
+              image => identified(image.runtime?.canvasNative)],
+            ['canvasNative.packageName', 'exact',
+              [env.CANVAS_NATIVE_PACKAGE, env.CANVAS_NATIVE_PACKAGE],
+              image => text(image.runtime?.canvasNative?.packageName)],
+            // Also has to equal the canvas version of the same image.
+            ['canvasNative.packageVersion', 'exact',
+              [env.OLD_CANVAS_VERSION, env.NEW_CANVAS_VERSION],
+              image => text(image.runtime?.canvasNative?.packageVersion)],
+            ['canvasNative.sha256', 'exact',
+              [env.OLD_CANVAS_NATIVE_SHA256, env.NEW_CANVAS_NATIVE_SHA256],
+              image => text(image.runtime?.canvasNative?.sha256)],
+            ['canvasNative.bytes', 'exact',
+              [Number(env.OLD_CANVAS_NATIVE_BYTES), Number(env.NEW_CANVAS_NATIVE_BYTES)],
+              image => count(image.runtime?.canvasNative?.bytes)],
+          ]
+          const images = ['old', 'new'].map(name => metadata.environment[name])
+          const fields = rules.map(([field, rule, expected, read]) => {
+            const values = images.map(read)
+            const expectations = expected?.map(value =>
+              typeof value === 'number' ? count(value) : text(value)) ?? [null, null]
+            const sameAsCanvas = field !== 'canvasNative.packageVersion' ||
+              values.every((value, index) => value === text(images[index].runtime?.canvasVersion))
+            const pass = values.every(value => value !== null) && sameAsCanvas && ({
+              equal: values[0] === values[1],
+              identified: true,
+              exact: values.every((value, index) =>
+                expectations[index] !== null && value === expectations[index]),
+            })[rule] === true
+            return {
+              field, rule, old: values[0], new: values[1],
+              expectedOld: expectations[0], expectedNew: expectations[1], pass,
+            }
+          })
+          const unavailable = fields.some(entry => entry.old === null || entry.new === null)
+          metadata.versionGate = { fields }
+          metadata.gates.versions = fields.every(entry => entry.pass)
+          if (unavailable) metadata.infrastructure.push('VERSION_GATE_UNAVAILABLE')
+          else if (!metadata.gates.versions) metadata.infrastructure.push('VERSION_GATE_MISMATCH')
+          if (metadata.environment.cgroupFilesystem !== 'cgroup2fs') {
+            metadata.infrastructure.push('CGROUP_V2_REQUIRED')
+          }
+          writeFileSync(path, JSON.stringify(metadata, null, 2) + '\n')
+          if (metadata.infrastructure.length) process.exitCode = 1
+          NODE
+
+      # The image store decides what docker's image ID means: with the classic
+      # store it is the config digest; with the containerd snapshotter it is the
+      # index/manifest digest. The config digest from `docker save` means the same
+      # in both, so it is recorded for the measured-image identity record.
+      - name: Record the image store and the new image config digest
+        run: |
+          scratch="$RUNNER_TEMP/chumon-tmp-memory-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/save-manifest.json"
+          set +e
+          docker save "$NEW_IMAGE" | tar -xOf - manifest.json > "$scratch"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          SAVE_STATUS="${statuses[0]}" TAR_STATUS="${statuses[1]}" SAVE_MANIFEST="$scratch" \
+            node --input-type=module <<'NODE'
+          import { spawnSync } from 'node:child_process'
+          import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+          const path = `${process.env.MEMORY_ROOT}/metadata.json`
+          const metadata = JSON.parse(readFileSync(path, 'utf8'))
+          const fail = code => {
+            if (!metadata.infrastructure.includes(code)) metadata.infrastructure.push(code)
+          }
+          const info = spawnSync('docker', ['info', '--format', '{{json .DriverStatus}}'], {
+            encoding: 'utf8', timeout: 30000,
+          })
+          let imageStore = null
+          try {
+            if (info.status !== 0) throw new Error('DOCKER_INFO_FAILED')
+            const status = JSON.parse(info.stdout) ?? []
+            if (!Array.isArray(status)) throw new Error('DOCKER_INFO_FAILED')
+            imageStore = status.some(entry => Array.isArray(entry) &&
+              entry.includes('io.containerd.snapshotter.v1')) ? 'containerd' : 'classic'
+          } catch {
+            fail('IMAGE_STORE_UNAVAILABLE')
+          }
+          metadata.environment.imageStore = imageStore
+          let configDigest = null
+          try {
+            if (process.env.SAVE_STATUS !== '0' || process.env.TAR_STATUS !== '0') {
+              throw new Error('PIPELINE_FAILED')
+            }
+            const manifest = JSON.parse(readFileSync(process.env.SAVE_MANIFEST, 'utf8'))
+            const config = Array.isArray(manifest) && manifest.length === 1 &&
+              typeof manifest[0]?.Config === 'string' ? manifest[0].Config : ''
+            const match = /^(?:blobs\/sha256\/([a-f0-9]{64})|([a-f0-9]{64})\.json)$/.exec(config)
+            if (!match) throw new Error('UNEXPECTED_MANIFEST')
+            configDigest = `sha256:${match[1] ?? match[2]}`
+          } catch {
+            fail('NEW_IMAGE_CONFIG_DIGEST_UNAVAILABLE')
+          } finally {
+            rmSync(process.env.SAVE_MANIFEST, { force: true })
+          }
+          metadata.environment.new.configDigest = configDigest
+          if (imageStore === 'classic' && configDigest !== null &&
+              metadata.environment.new.id !== configDigest) {
+            fail('NEW_IMAGE_ID_CONFIG_MISMATCH')
+          }
+          writeFileSync(path, JSON.stringify(metadata, null, 2) + '\n')
+          if (metadata.infrastructure.length) process.exitCode = 1
+          NODE
+
+      # Same check as ci.yml: deploy.yml's pull check runs node --version in a
+      # 32Mi-limited Pod on the production node. A failure stops before measuring.
+      - name: Check startup of the measured image under 32MiB
+        run: |
+          name="$MEMORY_PREFIX-32mi"
+          set +e
+          docker run --name "$name" --memory=32m --memory-swap=32m \
+            --entrypoint node "$NEW_IMAGE" --version
+          status=$?
+          set -e
+          oom=$(docker inspect -f '{{.State.OOMKilled}}' "$name" || echo unknown)
+          docker rm -f "$name" >/dev/null 2>&1 || true
+          STARTUP_STATUS="$status" STARTUP_OOM="$oom" node --input-type=module <<'NODE'
+          import { readFileSync, writeFileSync } from 'node:fs'
+          const path = `${process.env.MEMORY_ROOT}/metadata.json`
+          const metadata = JSON.parse(readFileSync(path, 'utf8'))
+          const exitCode = Number(process.env.STARTUP_STATUS)
+          const oomKilled = process.env.STARTUP_OOM === 'true' ? true
+            : process.env.STARTUP_OOM === 'false' ? false : null
+          const success = exitCode === 0 && oomKilled === false
+          metadata.smallMemoryStartup = {
+            result: success ? 'success' : 'failure',
+            memoryLimit: '32m',
+            exitCode: Number.isSafeInteger(exitCode) ? exitCode : null,
+            oomKilled,
+          }
+          if (!success) metadata.infrastructure.push('NEW_IMAGE_32MI_STARTUP_FAILED')
+          writeFileSync(path, JSON.stringify(metadata, null, 2) + '\n')
+          if (!success) {
+            process.stdout.write('::error::32MiB で node --version が失敗しました\n')
+            process.exitCode = 1
+          }
+          NODE
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 26
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Generate deterministic synthetic PDFs
+        run: pnpm exec tsx scripts/ci/tmp-memory/fixtures.ts "$MEMORY_ROOT/fixtures"
+
+      - name: Prepare crop smoke materials
+        timeout-minutes: 3
+        run: |
+          work_dir="$MEMORY_MATERIALS"
+          idp_host="$CLOUDFLARE_TEAM_DOMAIN.cloudflareaccess.com"
+          mkdir -p "$work_dir/tls" "$work_dir/jwt"
+          chmod 755 "$work_dir" "$work_dir/tls" "$work_dir/jwt"
+          umask 077
+          openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 1 \
+            -subj '/CN=Disposable CI Access CA' \
+            -addext 'basicConstraints=critical,CA:TRUE' \
+            -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+            -keyout "$work_dir/tls/ca.key" -out "$work_dir/tls/ca.crt"
+          openssl req -new -newkey rsa:2048 -nodes -sha256 \
+            -subj "/CN=$idp_host" \
+            -keyout "$work_dir/tls/server.key" -out "$work_dir/tls/server.csr"
+          printf '%s\n' \
+            'basicConstraints=critical,CA:FALSE' \
+            'keyUsage=critical,digitalSignature,keyEncipherment' \
+            'extendedKeyUsage=serverAuth' \
+            "subjectAltName=DNS:$idp_host" > "$work_dir/tls/server.ext"
+          openssl x509 -req -sha256 -days 1 \
+            -in "$work_dir/tls/server.csr" \
+            -CA "$work_dir/tls/ca.crt" -CAkey "$work_dir/tls/ca.key" -CAcreateserial \
+            -extfile "$work_dir/tls/server.ext" -out "$work_dir/tls/server.crt"
+          chmod 644 "$work_dir/tls/ca.crt" "$work_dir/tls/server.crt"
+          sudo -n chown 1001:1001 "$work_dir/jwt"
+          docker run --rm --name "$MEMORY_PREFIX-prepare" --entrypoint node \
+            -e CROP_SMOKE_MATERIAL_DIR=/smoke-materials \
+            -v "$PWD/scripts/ci:/smoke-scripts:ro" \
+            -v "$work_dir/jwt:/smoke-materials" \
+            "$NEW_IMAGE" /smoke-scripts/crop-smoke.mjs prepare
+
+      - name: Start fake Access IdP
+        timeout-minutes: 3
+        run: |
+          work_dir="$MEMORY_MATERIALS"
+          docker network create "$MEMORY_NETWORK"
+          docker run -d --name "$MEMORY_PREFIX-idp" --user 0:0 --entrypoint node \
+            --network "$MEMORY_NETWORK" \
+            --network-alias "$CLOUDFLARE_TEAM_DOMAIN.cloudflareaccess.com" \
+            -e CLOUDFLARE_TEAM_DOMAIN \
+            -e NODE_EXTRA_CA_CERTS=/smoke-materials/ca.crt \
+            -e ACCESS_IDP_KEY_FILE=/smoke-materials/server.key \
+            -e ACCESS_IDP_CERT_FILE=/smoke-materials/server.crt \
+            -e ACCESS_IDP_JWKS_FILE=/smoke-materials/jwks.json \
+            -v "$PWD/scripts/ci:/smoke-scripts:ro" \
+            -v "$work_dir/tls/server.key:/smoke-materials/server.key:ro" \
+            -v "$work_dir/tls/server.crt:/smoke-materials/server.crt:ro" \
+            -v "$work_dir/tls/ca.crt:/smoke-materials/ca.crt:ro" \
+            -v "$work_dir/jwt/jwks.json:/smoke-materials/jwks.json:ro" \
+            "$NEW_IMAGE" /smoke-scripts/fake-access-idp.mjs
+          for attempt in $(seq 1 30); do
+            test "$(docker inspect -f '{{.State.Running}}' "$MEMORY_PREFIX-idp")" = true
+            if docker exec "$MEMORY_PREFIX-idp" node --input-type=module -e '
+              try {
+                const issuer = `https://${process.env.CLOUDFLARE_TEAM_DOMAIN}.cloudflareaccess.com`
+                const response = await fetch(`${issuer}/cdn-cgi/access/certs`, {
+                  signal: AbortSignal.timeout(2000),
+                })
+                if (response.status !== 200) throw new Error("Unexpected status")
+                const jwks = await response.json()
+                if (!Array.isArray(jwks.keys) || !jwks.keys.some(key => typeof key.kid === "string")) {
+                  throw new Error("Missing JWKS kid")
+                }
+              } catch {
+                process.exitCode = 1
+              }
+            '; then
+              node --input-type=module <<'NODE'
+          import { readFileSync, writeFileSync } from 'node:fs'
+          const path = `${process.env.MEMORY_ROOT}/metadata.json`
+          const metadata = JSON.parse(readFileSync(path, 'utf8'))
+          metadata.preparationComplete = true
+          writeFileSync(path, JSON.stringify(metadata, null, 2) + '\n')
+          NODE
+              exit 0
+            fi
+            sleep 2
+          done
+          echo '::error::Fake Access IdP did not become ready'
+          exit 1
+
+      - name: Measure isolated containers (host cgroup peak)
+        run: |
+          sudo -n env \
+            MEMORY_ROOT="$MEMORY_ROOT" MEMORY_MATERIALS="$MEMORY_MATERIALS" \
+            MEMORY_PREFIX="$MEMORY_PREFIX" MEMORY_NETWORK="$MEMORY_NETWORK" \
+            NEW_IMAGE="$NEW_IMAGE" OLD_IMAGE="$OLD_IMAGE" RUNS="$RUNS" \
+            CONCURRENCY="$CONCURRENCY" ROUNDS="$ROUNDS" \
+            CLOUDFLARE_TEAM_DOMAIN="$CLOUDFLARE_TEAM_DOMAIN" \
+            CLOUDFLARE_AUDIENCE="$CLOUDFLARE_AUDIENCE" \
+            "$(command -v node)" scripts/ci/tmp-memory/load.mjs measure
+
+      - name: Preserve any remaining container evidence before aggregation
+        if: always()
+        run: |
+          node --input-type=module <<'NODE'
+          import { spawnSync } from 'node:child_process'
+          import { mkdirSync, writeFileSync } from 'node:fs'
+          const directory = `${process.env.MEMORY_ROOT}/remaining-containers`
+          mkdirSync(directory, { recursive: true })
+          for (const suffix of [
+            'target', 'load', 'idp', 'prepare', 'user-old', 'user-new', 'tunables-old',
+          ]) {
+            const name = `${process.env.MEMORY_PREFIX}-${suffix}`
+            const info = spawnSync('docker', ['inspect', name], { encoding: 'utf8', timeout: 20000 })
+            if (info.status !== 0) continue
+            const inspected = JSON.parse(info.stdout)[0]
+            writeFileSync(`${directory}/${suffix}-state.json`, JSON.stringify({
+              State: inspected.State, RestartCount: inspected.RestartCount,
+            }, null, 2) + '\n')
+            const logs = spawnSync('docker', ['logs', name], { encoding: 'utf8', timeout: 20000 })
+            writeFileSync(`${directory}/${suffix}.log`, (logs.stdout || '') + (logs.stderr || ''))
+            if (logs.status !== 0) throw new Error('Container evidence capture failed')
+          }
+          NODE
+
+      - name: Aggregate and decide
+        if: always()
+        run: |
+          if [ -f scripts/ci/tmp-memory/summarize.mjs ]; then
+            status=0
+            node scripts/ci/tmp-memory/summarize.mjs "$MEMORY_ROOT" || status=$?
+            printf '%s\n' "$status" > "$MEMORY_ROOT/aggregate-exit-code.txt"
+          else
+            node --input-type=module <<'NODE'
+          import { writeFileSync } from 'node:fs'
+          const root = process.env.MEMORY_ROOT
+          const result = { verdict: '中断', label: '中断', exitCode: 2,
+            incompleteRecords: ['checkout: summarizer unavailable'] }
+          writeFileSync(`${root}/result.json`, JSON.stringify(result) + '\n')
+          const lines = ['# 総合判定: 中断', '', '## fixture ごとの新旧最大値', '',
+            '| Fixture | 旧 最大 MiB | 新 最大 MiB |', '|---|---:|---:|',
+            ...['F0', 'F1', 'F2', 'F3'].map(f => `| ${f} | — | — |`), '',
+            '## 24 回の詳細', '', '| Image | Fixture | Run | 状態 |', '|---|---|---:|---|']
+          for (const image of ['old', 'new']) for (const fixture of ['F0', 'F1', 'F2', 'F3'])
+            for (let run = 1; run <= 3; run++) lines.push(`| ${image} | ${fixture} | ${run} | missing |`)
+          lines.push('', '## 環境・SHA・差分・実行ユーザー', '',
+            `Expected head SHA: ${process.env.EXPECTED_HEAD_SHA}`, '',
+            'checkout failed; environment unavailable', '',
+            '## 不完全な記録の識別子', '', '- checkout: summarizer unavailable', '')
+          writeFileSync(`${root}/summary.md`, lines.join('\n'))
+          NODE
+          fi
+
+      # Identity of the measured images (nothing is pushed). not-applicable (exit 0):
+      # a previous step failed or the verdict is not pass; the checks are still recorded
+      # for reference. anomaly (exit 1): a passing measurement (or an unreadable verdict)
+      # whose records or local image do not hold. Writes identity.json in every case.
+      - name: Record the identity of the measured images
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { spawnSync } from 'node:child_process'
+          import { readFileSync, writeFileSync } from 'node:fs'
+          const root = process.env.MEMORY_ROOT
+          const read = file => {
+            try {
+              return JSON.parse(readFileSync(`${root}/${file}`, 'utf8'))
+            } catch {
+              return null
+            }
+          }
+          const metadata = read('metadata.json')
+          const result = read('result.json')
+          const headSha = process.env.EXPECTED_HEAD_SHA ?? ''
+          const validSha = /^[a-f0-9]{40}$/.test(headSha)
+          const digest = value => typeof value === 'string' && /^sha256:[a-f0-9]{64}$/.test(value)
+          const recorded = value => digest(value) ? value : null
+          const measured = image => Array.isArray(result?.measurements)
+            ? result.measurements.filter(entry => entry?.image === image) : []
+          const current = spawnSync('docker', [
+            'image', 'inspect', '--format', '{{.Id}}', process.env.NEW_IMAGE,
+          ], { encoding: 'utf8', timeout: 30000 })
+          const record = {
+            runId: process.env.GITHUB_RUN_ID,
+            runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+            outcome: 'not-applicable',
+            headSha: validSha ? headSha : null,
+            pr415HeadSha: process.env.PR415_HEAD_SHA,
+            imageStore: metadata?.environment?.imageStore ?? null,
+            notApplicableReasons: [],
+            checkFailures: [],
+            new: {
+              ref: process.env.NEW_IMAGE,
+              measuredImageId: recorded(metadata?.environment?.new?.id),
+              measuredConfigDigest: recorded(metadata?.environment?.new?.configDigest),
+              imageIdAfterMeasurement: current.status === 0 ? recorded(current.stdout.trim()) : null,
+              measurements: 0,
+              matchingImageId: 0,
+            },
+            old: {
+              ref: process.env.OLD_IMAGE,
+              measuredImageId: recorded(metadata?.environment?.old?.id),
+              measurements: 0,
+              matchingImageId: 0,
+            },
+            checks: {},
+          }
+          for (const image of ['new', 'old']) {
+            const entries = measured(image)
+            record[image].measurements = entries.length
+            record[image].matchingImageId = record[image].measuredImageId === null ? 0
+              : entries.filter(entry => entry.targetImageId === record[image].measuredImageId).length
+          }
+          const containersMatch = image =>
+            record[image].measurements === 12 && record[image].matchingImageId === 12
+          record.checks = {
+            headSha: validSha && metadata?.headSha === headSha,
+            smallMemoryStartup: metadata?.smallMemoryStartup?.result === 'success',
+            measuredImageRecorded: record.new.measuredImageId !== null &&
+              record.new.measuredConfigDigest !== null && record.old.measuredImageId !== null,
+            imageIdUnchanged: record.new.imageIdAfterMeasurement !== null &&
+              record.new.imageIdAfterMeasurement === record.new.measuredImageId,
+            newContainersMatch: containersMatch('new'),
+            oldContainersMatch: containersMatch('old'),
+          }
+          const failure = code => record.checkFailures.push(code)
+          if (!result) failure('RESULT_UNREADABLE')
+          if (!metadata) failure('METADATA_UNREADABLE')
+          if (!record.checks.headSha) failure('HEAD_SHA_MISMATCH')
+          if (!record.checks.smallMemoryStartup) failure('SMALL_MEMORY_STARTUP_NOT_SUCCESS')
+          if (record.new.measuredImageId === null) failure('MEASURED_IMAGE_ID_MISSING')
+          if (record.new.measuredConfigDigest === null) failure('MEASURED_CONFIG_DIGEST_MISSING')
+          if (record.old.measuredImageId === null) failure('OLD_IMAGE_ID_MISSING')
+          if (!record.checks.imageIdUnchanged) failure('IMAGE_ID_CHANGED_SINCE_MEASUREMENT')
+          if (!record.checks.newContainersMatch) failure('NEW_CONTAINER_IMAGE_MISMATCH')
+          if (!record.checks.oldContainersMatch) failure('OLD_CONTAINER_IMAGE_MISMATCH')
+          if (process.env.JOB_STATUS !== 'success') {
+            record.notApplicableReasons.push('PREVIOUS_STEP_FAILED')
+          }
+          // An unreadable result.json leaves the verdict unknown; it is judged as an anomaly.
+          if (result && (result.verdict !== '合格' || result.exitCode !== 0)) {
+            record.notApplicableReasons.push('VERDICT_NOT_PASS')
+          }
+          if (record.notApplicableReasons.length === 0) {
+            record.outcome = record.checkFailures.length === 0 ? 'verified' : 'anomaly'
+          }
+          writeFileSync(`${root}/identity.json`, JSON.stringify(record, null, 2) + '\n')
+          if (record.outcome === 'anomaly') {
+            process.stdout.write(
+              `::error::測定したイメージの同一性が不成立: ${record.checkFailures.join(', ')}\n`)
+            process.exitCode = 1
+          }
+          NODE
+
+      - name: Write the complete job summary once
+        if: always()
+        run: |
+          {
+            cat "$MEMORY_ROOT/summary.md"
+            node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs'
+          const text = value => value === null || value === undefined ? '—'
+            : String(value).replaceAll('|', '\\|').replaceAll('\n', ' ')
+          let record = null
+          try {
+            record = JSON.parse(readFileSync(`${process.env.MEMORY_ROOT}/identity.json`, 'utf8'))
+          } catch {
+            // Reported below as missing.
+          }
+          const lines = [
+            '', '## 測定したイメージの同一性', '',
+            '一時イメージは push していない（job の権限は contents: read・packages: read）。', '',
+          ]
+          if (!record) {
+            lines.push('同一性の記録なし')
+          } else {
+            const outcome = {
+              verified: '成立（合格した測定の記録とローカルのイメージが一致）',
+              'not-applicable': '対象外（前のステップの失敗、または判定が合格でない）',
+              anomaly: '異常（合格した測定なのに記録またはローカルのイメージが一致しない）',
+            }[record.outcome] ?? record.outcome
+            const checks = record.checks ?? {}
+            const mark = value => value === true ? '成立' : value === false ? '不成立' : '—'
+            const reasons = record.notApplicableReasons ?? []
+            const failures = record.checkFailures ?? []
+            lines.push(
+              `- run: ${text(record.runId)} (attempt ${text(record.runAttempt)})`,
+              `- PR head SHA: ${text(record.headSha)}`,
+              `- #415 の head: ${text(record.pr415HeadSha)}`,
+              `- 判定: ${text(outcome)}${reasons.length ? `（${text(reasons.join(', '))}）` : ''}`,
+              `- イメージストア: ${text(record.imageStore)}`,
+              '',
+              record.outcome === 'not-applicable'
+                ? '### 参考（判定の対象外）: 検査の値'
+                : '### 検査の値',
+              '',
+              `- 不成立の検査: ${failures.length ? text(failures.join(', ')) : 'なし'}`,
+              `- 新 (${text(record.new?.ref)}) の ID: ${text(record.new?.measuredImageId)}`,
+              `- 新の config digest: ${text(record.new?.measuredConfigDigest)}`,
+              `- 新の測定後のローカルの ID: ${text(record.new?.imageIdAfterMeasurement)}`,
+              `- 新の測定のうち ID が一致: ${text(record.new?.matchingImageId)} / ${text(record.new?.measurements)}`,
+              `- 旧 (${text(record.old?.ref)}) の ID: ${text(record.old?.measuredImageId)}`,
+              `- 旧の測定のうち ID が一致: ${text(record.old?.matchingImageId)} / ${text(record.old?.measurements)}`,
+              '',
+              '| 検査 | 結果 |',
+              '|---|---|',
+              `| head SHA が一致 | ${mark(checks.headSha)} |`,
+              `| 32MiB での起動が成功 | ${mark(checks.smallMemoryStartup)} |`,
+              `| 測定したイメージの ID と config digest がある | ${mark(checks.measuredImageRecorded)} |`,
+              `| 測定の後もローカルのイメージ ID が同じ | ${mark(checks.imageIdUnchanged)} |`,
+              `| new の 12 測定のコンテナのイメージ ID が一致 | ${mark(checks.newContainersMatch)} |`,
+              `| old の 12 測定のコンテナのイメージ ID が一致 | ${mark(checks.oldContainersMatch)} |`,
+            )
+          }
+          process.stdout.write(lines.join('\n') + '\n')
+          NODE
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Preserve results, per-measurement evidence, and fixtures
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tmp-pr415-canvas-memory-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/chumon-tmp-memory-${{ github.run_id }}-${{ github.run_attempt }}/results/
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Fail unless the overall verdict is pass
+        if: always()
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs'
+          const result = JSON.parse(readFileSync(`${process.env.MEMORY_ROOT}/result.json`, 'utf8'))
+          if (result.verdict !== '合格' || result.exitCode !== 0) process.exitCode = 1
+          NODE
+
+      - name: Clean up only this job's temporary resources
+        if: always()
+        run: |
+          for suffix in load target idp prepare user-old user-new runtime-old runtime-new tunables-old tunables-new 32mi; do
+            name="tmp-memory-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$suffix"
+            if docker container inspect "$name" >/dev/null 2>&1; then
+              docker rm -f "$name"
+            fi
+          done
+          network="tmp-memory-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if docker network inspect "$network" >/dev/null 2>&1; then
+            docker network rm "$network"
+          fi
+          sudo -n env RUNNER_TEMP="$RUNNER_TEMP" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" "$(command -v node)" --input-type=module <<'NODE'
+          import { rmSync } from 'node:fs'
+          import { join } from 'node:path'
+          const { RUNNER_TEMP, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env
+          if (!RUNNER_TEMP?.startsWith('/') || !/^\d+$/.test(GITHUB_RUN_ID) ||
+              !/^\d+$/.test(GITHUB_RUN_ATTEMPT)) throw new Error('Invalid cleanup scope')
+          const base = join(RUNNER_TEMP, `chumon-tmp-memory-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}`)
+          rmSync(join(base, 'materials'), { recursive: true, force: true })
+          rmSync(join(base, 'results'), { recursive: true, force: true })
+          NODE
