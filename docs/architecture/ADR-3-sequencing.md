@@ -22,3 +22,7 @@
 [ADR-1](ADR-1-runtime.md) で Cloud Run の採用を決め、① を Phase 4b の前に置いた（計画書のエポック表 2b「移行エポック」。理由は ADR-1 の「決定と理由」）。
 移行期間中は、Phase 4b と Gemini 3.x への移行（`chore/gemini-3x`）を重ねない。障害の原因を切り分けられなくなるため。4b は k3s の撤去を終えてから着手する。
 ② と ③ の順序は、上記の傾きから変えない。
+
+## 2026-12-20 追記（`chore/gemini-3x` と重ねない規則の例外）
+
+`extractOrder` のモデル ID の変更（`gemini-2.5-flash` → `gemini-3.5-flash-lite`）だけは、移行期間中に入れてよい例外とする。`gemini-2.5-flash` への要求は 2026-12-01 から `gemini-3.5-flash-lite` へ自動で転送されており、ID を変えても応答するモデルと `@google/genai` は変わらないため、障害の原因の切り分けへの影響は限定的と判断した。`classify` と `extractDrawing` の移行、および Phase 4b は、上記の規則のまま重ねない。根拠と実測は計画書 §3.2 の「モデル移行」。
