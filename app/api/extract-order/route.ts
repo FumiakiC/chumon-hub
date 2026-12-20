@@ -40,7 +40,7 @@ export async function POST(req: Request) {
     fileManagerName = name // Store for cleanup in finally
     logger.debug('extract-order: using decrypted file reference')
 
-    // Use Gemini 2.5 Flash for high-accuracy extraction
+    // Model ID is defined in lib/ai/models.ts (GEMINI_MODELS.extractOrder)
     const result = await generateStructured({
       apiKey,
       model: GEMINI_MODELS.extractOrder,
