@@ -244,7 +244,7 @@ export function useOrderProcessing() {
       )
 
       setProcessingStatus('pro_extraction')
-      addLog('Gemini 2.5 Flash で詳細データを抽出中...', 'info')
+      addLog('Gemini 3.5 Flash-Lite で詳細データを抽出中...', 'info')
 
       const response = await fetch('/api/extract-order', {
         method: 'POST',
