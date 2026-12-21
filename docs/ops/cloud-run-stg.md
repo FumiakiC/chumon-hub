@@ -105,7 +105,7 @@ GitHub の environment と Workload Identity Federation の設定は、デプロ
 ### 5.1 測るイメージ
 
 - 測るのは、`deploy.yml` が main からビルドしたイメージで、**digest で参照する**。`:latest` で参照しない。試行のためにビルドし直さない。runner の `GLIBC_TUNABLES` を持つイメージであること（計画書の順序 1 の申し送り ①）と、`@google/genai` が 2.24.0 であること（計画書「決定事項と未決事項」の「`@google/genai` の更新（移行期間中）」）を、測定の前に確かめる。
-- **基準の digest** を 1 つ決める。試行を始める時点で、main でビルドとデプロイの両方が最後に成功した Build and Deploy の run の digest とし、その run のジョブサマリ（ビルドした SHA・digest）と、k3s で稼働中のイメージの記録（deploy ジョブのステップ 3）が一致することを確かめる。
+- **基準の digest** を 1 つ決める。試行を始める時点で、main でビルドとデプロイの両方が最後に成功した Build and Deploy の run の digest とし、その run のジョブサマリ（ビルドした SHA・digest）と、k3s で稼働中のイメージの記録（deploy ジョブのステップ 3）が一致することを確かめる。run の記録は、その run の時点の状態である。後の run が restart の後に失敗するとステップ 3 は実行されず、Pod が後から別のイメージで起動しうる。また、ビルドが成功した run は、デプロイが失敗しても `:latest` を動かしており、次に Pod が作り直されるとそのイメージを取得する（[`branch-and-deploy.md`](branch-and-deploy.md) §2.1）。そのため、選ぶときに、稼働中の Pod の `imageID`（読み方は deploy ジョブのステップ 3 と同じ）と、GHCR の `:latest` の digest を読み直し、どちらも基準の digest と一致することを確かめる。一致しなければ、その digest を基準にしない。
 - 設定を比べる一連の測定は、同じ digest で行う。イメージが変わったら、そのイメージに依存する比較は取り直す。試行は設定を調整するための測定なので、途中でイメージを変えてよいが、イメージと設定を同時に変えない。
 - 受け入れの測定（順序 4）は、順序 3 の保護を入れた後の 1 つの digest で、全項目を測る（ADR-1 の「受け入れの基準の変更」の 2）。
 
