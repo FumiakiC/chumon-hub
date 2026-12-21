@@ -51,7 +51,7 @@
 - Gemini SDK は **`@google/genai`（統合SDK）** を使う（File API・生成とも）。legacy SDK（`@google/generative-ai`）を新規に導入しない。
 - ファイルアップロード受け口では必ず **`file-type` によるマジックバイト検証** を行い、許可 MIME 以外は 415 を返す。
 - 一時ファイルは `os.tmpdir()` を使い、`finally` で確実に削除する。
-- Gemini File API にアップロードしたファイルは、後続の API に引き継ぐものを除き、処理の成否や判定の結果にかかわらず削除する（判定で対象外とした書類も、その場で削除する）。引き継いだファイルは、引き継いだ先の API が削除する。どちらでもない経路（orphan）を作らない。アップロードした API の側の寿命は `lib/ai/pipeline/upload.ts` の `withUploadedFile`（`remoteCleanup`）で制御し、削除には `deleteRemoteFile` を使う。
+- Gemini File API にアップロードしたファイルは、後続の API に引き継ぐものを除き、処理の成否や判定の結果にかかわらず削除する（判定で対象外とした書類も、その場で削除する）。引き継いだファイルは、引き継いだ先の API が削除する。新しいコードで、どちらでもない経路（orphan）を作らない。ただし、引き継いだ後に後続の API が呼ばれなかった場合の回収は、本規約の範囲外で、[計画書](../docs/roadmap/PHASE4_PLUS_ROADMAP.md) の「エポック0 の申し送り」の「残存する orphan」で扱う。その状態は計画書とコードで確かめ、本規約を根拠に解消済みとみなさない。アップロードした API の側の寿命は `lib/ai/pipeline/upload.ts` の `withUploadedFile`（`remoteCleanup`）で制御し、削除には `deleteRemoteFile` を使う。
 
 ## 抽出データと業務データの分離（重要な設計境界）
 
