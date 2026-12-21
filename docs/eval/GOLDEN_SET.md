@@ -113,7 +113,7 @@
     pnpm eval:drawing --case dummy-001      # 特定ケースのみ（複数指定可）
     pnpm eval:drawing --out /path/to/out    # 出力先を明示
 
-- `--stage`: `A` / `C2p` / `all`（既定 `all`）。
+- `--stage`: `A` / `C2p` / `C1` / `all`（既定 `all`）。
 - `--model`: 省略時は `lib/ai/models.ts` の `GEMINI_MODELS.extractDrawing`。
 - `--case`: 指定した `caseId` のみ実行（複数指定可）。
 - `--out`: 結果 JSON の出力先。
@@ -125,9 +125,11 @@
 
 抽出前に PDF をどう加工して Gemini に渡すかを「入力段」として差し替え可能にする（`lib/eval/input-stages.ts`）。
 
-- **A**: 現行 `crop-title-block` 経由。本番と同一の `cropTitleBlockPdf` を通すベースライン（最小化は効いていない）。
-- **C-2′**: 墨消し済みの golden をそのまま投げる。
-- C-1 / C-2 は今後 `lib/eval/input-stages.ts` に `prepare` 実装を1つ追加すれば載る（ラスタライザ等の依存追加は本 PR のスコープ外）。
+- **A**: 旧方式（CropBox）の `cropTitleBlockPdf` を通す、比較用の入力段（最小化は効いていない）。本番の `crop-title-block` は #346（2026-09-19）で C-1 に切り替えたため、A は本番と同一ではない。
+- **C-2′**（`--stage C2p`）: 墨消し済みの golden をそのまま投げる。
+- **C1**: ラスタライズ→クロップ（`rasterizeCropRegion`。本番の `crop-title-block` と同じ関数）。#342 で追加した。
+- C-2（ラスタライズ→補集合マスク）は実装していない（計画書「決定事項と未決事項」の「最小化の実装方式」で保留）。
+- 現行の before の基準は計画書 第1部 §3.2 の「before の基準」、STG での疎通確認の範囲は [`../ops/cloud-run-stg.md`](../ops/cloud-run-stg.md) §4 に従う。
 
 ## 結果 JSON
 
