@@ -3,13 +3,19 @@ name: Build and Deploy
 on:
   push:
     branches: ['main']
-    # ドキュメントのみの変更ではイメージ再ビルド・再デプロイを行わない。
+    # 本番イメージに影響しない変更だけでは、イメージ再ビルド・再デプロイを行わない。
+    # 対象は、ドキュメント（docs/ と Markdown）、STG の構成コード（infra/）、Dev Container の定義（.devcontainer/）。
     # ベースイメージは digest で固定している（ADR-6）が、ソースが同一でも再ビルドした
     # イメージは元と同一にならない（ビルドの時刻、ビルド中にネットワークから取得するもの）。
     # 再デプロイのたびにサービス断も出る（k8s/deployment.yaml の maxSurge: 0）。不要な再デプロイは避ける。
+    # 対象外のファイルを 1 つでも含む push は起動する（混在した変更のデプロイは抑止しない）。
+    # infra/ と .devcontainer/ は .dockerignore でビルドコンテキストからも外している（本番イメージのビルドは、コンテキストからここを読めない）。
+    # ここに足すパスは、本番イメージが依存しないものに限る。
     paths-ignore:
       - 'docs/**'
       - '**.md'
+      - 'infra/**'
+      - '.devcontainer/**'
   # 手動の再デプロイの入口。main 以外のブランチから起動した run は、本番のグループに入れず
   # （concurrency を参照）、build-push の条件でスキップする。
   workflow_dispatch:
