@@ -129,20 +129,33 @@ GitHub の environment と Workload Identity Federation の設定は、デプロ
 - 置いた更新は、**順序 3 の保護を入れ終えた後、受け入れの測定の前**に、対象を再確認して 1 件ずつ入れる。毎回 k3s のデプロイ成功と本番画面でのクロップ・解析を確かめてから次へ進む。最後に digest を固定し、受け入れの測定中は更新しない。
 - **戻す条件**: 受け入れの測定が終わり、旧経路で k3s に自動反映されず、デプロイの経路（STG への自動のデプロイとスモーク、本番への昇格の承認）ができ、依存の更新が STG を経るようになったら、ワークフローを有効に戻す（[`branch-and-deploy.md`](branch-and-deploy.md) §3.7）。
 
-`infra/` の変更は、アプリのイメージの中身を変えない。それでも今の `deploy.yml` は再ビルドと本番の再デプロイを起動するため、`infra/` を足す前に、対象から外す（§6 の PR 2）。
+**停止の記録（2026-12-22）**。Dependabot Auto Merge を無効化した（`disabled_manually`）。未完了の run がなく、開いていた Dependabot の PR 6 件（#430〜#435）にも有効な auto-merge がないことを確認した。上の「戻す条件」をすべて満たすまで停止を続ける。
+
+- `@google/genai` の更新 #435 は、上の `@google/genai` の方針に従って扱う。
+- 停止後に届いた #437 は、本番と Dev Container のベースイメージを同じ digest に更新する。測定値に影響するため、上記のセキュリティ修正の例外を除き、試行の間は閉じずに保留する。
 
 ## 6. 作業の分け方と、確かめていないこと
 
 | PR | 種類 | 内容 | 本番（k3s）へのデプロイ |
 |---|---|---|---|
 | 1 | docs | 本書（設計） | 無い |
-| 2 | ci | `deploy.yml` の `paths-ignore` と `.dockerignore` に `infra/**` を足す。`.devcontainer/**` も `paths-ignore` に足すかを、この PR で決める | **1 回**（`deploy.yml` の変更による）。デプロイの後に本番を確かめ、この run の digest を基準の候補にする |
-| 3 | chore（構成のコード） | `infra/` に STG の構成（§1・§2）。Dev Container に gcloud と Terraform を足す | `infra/**` と `.devcontainer/**` の両方を除外し、他に対象ファイルがなければ無い。除外できなければ本番での確認を行う |
+| 2 | ci | **完了 #436 / 2026-12-22**。`deploy.yml` の `paths-ignore` に `infra/**` と `.devcontainer/**` を追加し、ルートの `.dockerignore` で `infra` と `.devcontainer` を除外した | **1 回**。本番の確認結果と基準の候補は下の「PR 2 の記録」を参照 |
+| 3 | chore（構成のコード） | `infra/` に STG の構成（§1・§2）。Dev Container に gcloud と Terraform を足す | 差分が `infra/**`・`.devcontainer/**`・`docs/**`・`**.md` に収まれば通常は無い。範囲外の変更を含む場合は本番へのデプロイを見込む |
 | 4 | feat（入口） | 認証プロキシのコードと設定、テスト（§3） | 差分が PR 2 で除外した範囲と文書に収まれば無い。範囲外なら本番へのデプロイを見込む |
 | 5 | docs | 試行の結果、決めた値、入口の決定（本書と ADR-1） | 無い |
 | 6 | ci | デプロイの経路（1 回のビルド → STG → スモーク → 承認 → 本番）。[`branch-and-deploy.md`](branch-and-deploy.md) §4 の項目を、この PR で決める | 有る |
 
 順序 3 の保護（受付制限、期限、計測）は、通常の fix / feat の PR として別に進める。
+
+**PR 2 の記録（#436 / 2026-12-22）**
+
+- 本番イメージのビルドと現行 CI は `infra/`・`.devcontainer/` 内のファイルを必要としない。`.dockerignore` は `infra/**` ではなくディレクトリ名で書いた（`infra/**` では、空の `infra/` がビルドコンテキストに残る）。Dev Container は `.devcontainer/` をビルドコンテキストに使うため、ルートの `.dockerignore` の影響を受けない。Dependabot の更新が `.devcontainer/` だけに収まる場合も、本番へのデプロイは起動しない。
+- マージ前に、稼働中の Pod の `imageID` が [Run 213](https://github.com/FumiakiC/chumon-hub/actions/runs/50912809389)（`3681385`）の `sha256:3a8f58b287554ee4a6732fc66b67d82ab8e454b9ea3ce07154daa8e645db3104` と一致することを確認し、切り戻し先として記録した。
+- マージによる main への push で [Run 214](https://github.com/FumiakiC/chumon-hub/actions/runs/51064434616) が 1 回起動し、ビルドとデプロイが成功した。起動した SHA とビルドした SHA はともに `ffee078431f6e5f3c03da0e32177411055769930`。push した digest は `sha256:c5eed1e20f2ef24ae9a69970ef9c5dc4f6deb34f9021ca3f7919fe9feec2339e`。
+- 取得確認用 Pod とデプロイ後の稼働中 Pod の `imageID` は、どちらも Run 214 の digest と一致した。ノードでも Pod が 1 つ、Ready 1/1、Running、再起動 0 回で、同じ digest であることを確認した。Cloudflare Access 経由で仮注文書（クロップと抽出）と本注文書（分類と抽出）の画面スモークが通った。
+- **Run 214 の digest は試行の基準の候補**。試行を始める時点で §5.1 に従い、最後にビルドとデプロイの両方が成功した run の記録、稼働中の Pod の `imageID`、GHCR の `:latest` を照合して基準を決める。
+
+**PR 3 への申し送り**。Terraform の生成物の除外は `infra/.gitignore` に書けば PR 2 の除外範囲に収まる。ルートの `.gitignore` や `.github/dependabot.yml` を変えると本番へのデプロイが起動する。差分が 3,000 ファイルを超える場合、GitHub のパス判定で対象ファイルを見落としうる。必要なデプロイが起動しなかった場合は、未反映の変更を確認して main から `workflow_dispatch` で起動する。
 
 確かめていないこと（2026-12-21。該当する PR で確かめる）:
 
