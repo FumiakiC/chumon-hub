@@ -66,8 +66,9 @@ updates:
           - 'patch'
 
   # ベースイメージ（本番 Dockerfile と Dev Container）。ADR-6 で digest に固定している。
-  # docker の更新は dependabot-auto-merge.yml の許可リストに入らないため自動マージされず、
-  # マージすると本番にデプロイされる。許可リストを docker に広げないこと（ADR-6）。
+  # docker の更新は dependabot-auto-merge.yml の許可リストに入らないため自動マージされない。
+  # 本番の Dockerfile を含む PR は、マージすると本番へのデプロイが起動する（.devcontainer/ だけの PR は
+  # deploy.yml の paths-ignore により起動しない）。許可リストを docker に広げないこと（ADR-6）。
   # Dependabot は FROM 行だけを読み、ARG を解決しない。COPY --from（Dev Container の
   # 1password/op）は追跡しない。
   - package-ecosystem: 'docker'

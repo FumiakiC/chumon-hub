@@ -20,7 +20,7 @@ auto-merge を有効化するのは、次の両方を満たす PR だけであ�
 - グループ除外依存（`@google/genai` / `pdfjs-dist` / `@napi-rs/canvas` / `zod`）の更新。patch を含む。マージ前の確認は「グループ除外依存の更新をマージする前の確認」の節。
 - セキュリティ更新。グループ化されているかどうかを問わない。
 - minor / major の更新。
-- docker（ベースイメージ）の更新。グループ `docker-base-image` は許可リストに無く、許可リストを docker に広げない（[ADR-6](../architecture/ADR-6-base-image-glibc.md)）。マージすると本番にデプロイされる。PR やジョブのログに出るグループ名は、設定の名前と同じとは限らない（#416 のコミットは `docker`、2026-12-19 の手動のジョブは `docker-base-image/node`）。どちらも許可リストに無い。docker の更新にも Dependabot の既定の cooldown（3 日）がかかり、タグの版が出てから 3 日の間は、その版で PR を作らない（ADR-6 の条件 3 の 2026-12-19 の記録）。
+- docker（ベースイメージ）の更新。グループ `docker-base-image` は許可リストに無く、許可リストを docker に広げない（[ADR-6](../architecture/ADR-6-base-image-glibc.md)）。本番の `Dockerfile` を含む PR は、マージすると本番へのデプロイが起動する（`.devcontainer/` だけの PR は、`deploy.yml` の `paths-ignore` により起動しない）。PR やジョブのログに出るグループ名は、設定の名前と同じとは限らない（#416 のコミットは `docker`、2026-12-19 の手動のジョブは `docker-base-image/node`）。どちらも許可リストに無い。docker の更新にも Dependabot の既定の cooldown（3 日）がかかり、タグの版が出てから 3 日の間は、その版で PR を作らない（ADR-6 の条件 3 の 2026-12-19 の記録）。
 
 許可リストは [dependabot.yml](../../.github/dependabot.yml) のグループ名の写しである。自動マージ対象のグループを追加・改名する場合は、同じ PR で許可リストも更新する。写し漏れは、自動マージされない側に倒れる。
 
@@ -303,7 +303,7 @@ Web UI では、PR のマージボックスで **Disable auto-merge** を押す�
 @dependabot rebase
 ```
 
-- **マージ済み**: `deploy.yml` を `workflow_dispatch` で起動する（ブランチは `main` を選ぶ。`main` 以外から起動した run はビルドとデプロイをスキップし、本番の待機中の run にも影響しない）。run は起動した SHA ではなく checkout の時点の `main` をビルドするため、未反映分もまとめて本番に出る。main に次の push（docs のみの変更を除く）が入った場合も同じく反映される。
+- **マージ済み**: `deploy.yml` を `workflow_dispatch` で起動する（ブランチは `main` を選ぶ。`main` 以外から起動した run はビルドとデプロイをスキップし、本番の待機中の run にも影響しない）。run は起動した SHA ではなく checkout の時点の `main` をビルドするため、未反映分もまとめて本番に出る。main に次の push（`deploy.yml` の `paths-ignore` に当たるファイルだけの変更を除く）が入った場合も同じく反映される。
 
 ```sh
 gh workflow run deploy.yml --ref main --repo FumiakiC/chumon-hub

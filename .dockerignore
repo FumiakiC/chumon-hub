@@ -11,3 +11,8 @@ compose.yml
 .env.production
 .env.development
 .env.test
+# STG の構成コードと Dev Container の定義。本番イメージは依存しない前提で、deploy.yml の
+# paths-ignore にも入れている（ここだけの変更では本番を再デプロイしない）。
+# パスを明示した COPY はコンテキストに無いため失敗するが、ワイルドカードの COPY は失敗しないことがある。
+infra
+.devcontainer

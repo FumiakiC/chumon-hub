@@ -38,7 +38,7 @@
 
 移行エポックで §3 に置き換える。
 
-- main への push（`docs/**` と `**.md` だけの変更を除く）で [`deploy.yml`](../../.github/workflows/deploy.yml) が起動し、イメージをビルドして GHCR の `:latest` に push する。続けて、ノードがそのイメージを取得できることを確かめ（§2.1）、k3s の Deployment を `rollout restart` し、稼働中のイメージを記録する。STG は無く、本番への反映に承認は無い。
+- main への push（`docs/**`・`**.md`・`infra/**`・`.devcontainer/**` だけの変更を除く。除外の正は `deploy.yml` の `paths-ignore`）で [`deploy.yml`](../../.github/workflows/deploy.yml) が起動し、イメージをビルドして GHCR の `:latest` に push する。続けて、ノードがそのイメージを取得できることを確かめ（§2.1）、k3s の Deployment を `rollout restart` し、稼働中のイメージを記録する。STG は無く、本番への反映に承認は無い。
 - ビルドするのは、起動した SHA ではなく、checkout の時点の main である（#374）。待機中に置き換えられた run や re-run が、古いコードを `:latest` にしないため。ジョブサマリに、起動した SHA・ビルドした SHA・digest を記録する。
 - 手動の再デプロイは main からの `workflow_dispatch` で行い、run の Re-run は使わない（手順と理由は [`dependabot-automerge.md`](dependabot-automerge.md) の「障害時の切り分けと巻き戻し」）。
 - 巻き戻しは main の revert で行う（計画書 エポック表 1c の②③）。
