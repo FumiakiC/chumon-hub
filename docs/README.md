@@ -53,6 +53,7 @@
 | 運用手順 | [`ops/dependabot-automerge.md`](ops/dependabot-automerge.md) | Dependabot auto-merge の構成（GitHub App トークン・自動マージの対象）、グループ除外依存のマージ前の確認、条件の切り替え、ローテーション、切り分け |
 | 運用手順 | [`ops/branch-and-deploy.md`](ops/branch-and-deploy.md) | ブランチの規則（GitHub Flow、main への直接 push とその例外、フックの迂回）と、デプロイの流れ（現行の k3s と、移行エポックで導入する STG・digest の昇格・本番の権限の分離・切り戻し） |
 | 運用手順 | [`ops/cloud-run-stg.md`](ops/cloud-run-stg.md) | STG（Cloud Run）の構築。構築の前に決めたこと（リージョン・構成を管理する道具・入口の実証の順・秘匿の注入・ログの保持・費用の通知）、明示する Cloud Run の設定、owner の準備、試行の間のイメージと依存の更新の扱い、作業の分け方 |
+| 運用手順 | [`infra/README.md`](../infra/README.md) | STG の Terraform 構成の適用（8a〜8c）、イメージの更新、停止・復旧と認証情報の取り消し |
 | 運用手順 | [`SETUP_DEVCONTAINER.md`](SETUP_DEVCONTAINER.md) | Dev Container と 1Password の初回セットアップ、main への直接 push を防ぐ pre-push フック |
 | インシデント | [`incidents/2026-08-20-next-16.3.1-standalone.md`](incidents/2026-08-20-next-16.3.1-standalone.md) | Next.js 16.3.1 の standalone 起動不全による本番デプロイ失敗 |
 | インシデント | [`incidents/2026-09-19-crop-concurrency-node-exhaustion.md`](incidents/2026-09-19-crop-concurrency-node-exhaustion.md) | クロップの同時実行によるノード資源枯渇。§5 に未対応の欠陥が残る |

@@ -1,0 +1,4 @@
+# project_id と project_number は ops.sh が -var で渡す。
+# GitHub で非公開と確認した場合だけ使用する。PAT の値は書かない。
+ghcr_username    = "example-user"
+ghcr_pat_version = 1
