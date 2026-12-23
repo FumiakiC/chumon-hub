@@ -1,0 +1,16 @@
+# project_id と project_number は ops.sh が -var で渡す。
+# 公開設定と digest は照合済みのものに置き換える（全桁 0 は適用不可）。
+ghcr_visibility = "public"
+image_digest    = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+secret_versions = {
+  GOOGLE_API_KEY         = 1
+  API_SECRET             = 1
+  CLOUDFLARE_TEAM_DOMAIN = 1
+  CLOUDFLARE_AUDIENCE    = 1
+}
+
+# 試行の出発点。決定ではない。
+max_instances         = 1
+max_concurrency       = 2
+memory                = "512Mi"
+execution_environment = "EXECUTION_ENVIRONMENT_GEN2"

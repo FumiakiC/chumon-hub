@@ -140,6 +140,42 @@ if [ -d "$d" ]; then find "$d" -mindepth 1 -maxdepth 1 ! -name '*.sample'; else 
 
 回帰テスト `bash scripts/githooks/test-pre-push.sh` を実行します（CI の quality ジョブでも実行されます）。`deploy.yml` の `paths-ignore` を変える場合は、`docs/` がその範囲に含まれる関係を保ちます。
 
+## gcloud / Terraform（STG の構成用）
+
+Dev Container には gcloud 596.0.1 と Terraform 1.17.3 を導入しています。更新方法は [Dockerfile.dev のコメント](../.devcontainer/Dockerfile.dev) を参照してください。
+
+`gcloud auth login`（gcloud 用）と `gcloud auth application-default login`（Terraform が使う ADC 用）は別物です。認証情報はコンテナ内だけに置き、ホストの認証情報をマウントしないでください。コンテナの再構築で消えます。[ログインの手順](../infra/README.md#0-シェルの準備)と[取り消し方](../infra/README.md#8-終了)は STG の運用手順を参照してください。
+
+再構築後に次を実行します。`NG` が出たら、その行の期待値と違います。版を更新したら、このブロックの期待値も合わせて直してください。
+
+```bash
+env -u OP_SERVICE_ACCOUNT_TOKEN CHECKPOINT_DISABLE=1 bash <<'BASH'
+set -euo pipefail
+trap 'echo "NG (line $LINENO)" >&2' ERR
+
+arch="$(dpkg --print-architecture)"
+whoami | grep -Fx node
+printf '%s\n' "$arch" | grep -Ex 'arm64|amd64'
+terraform version | grep -Fx 'Terraform v1.17.3'
+terraform version | grep -Fx "on linux_$arch"
+gcloud version | grep -Fx 'Google Cloud SDK 596.0.1'
+node -v | grep -Ex 'v26[.][0-9]+[.][0-9]+'
+pnpm -v | grep -Fx '10.33.0'
+op --version | grep -Fx '2.34.1'
+git config --local --get core.hooksPath | grep -Fx '.githooks'
+
+test -x .githooks/pre-push
+test -d /opt/google-cloud-sdk
+test ! -w /opt/google-cloud-sdk
+test -L /usr/local/bin/gcloud
+test /usr/local/bin/gcloud -ef /opt/google-cloud-sdk/bin/gcloud
+
+echo 'ツール・権限・フック OK'
+BASH
+```
+
+Apple Silicon では `arm64`、Intel / AMD では `amd64` と出ます。Apple Silicon で `amd64` と出たら、エミュレーションで動いているので、イメージのプラットフォームを確認してください。その後、`pnpm dev` と `pnpm dev:local` が起動することも確かめてください。
+
 ## トラブルシュート早見表
 
 | 症状 | 原因 | 対処 |
